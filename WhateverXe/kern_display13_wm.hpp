@@ -244,6 +244,7 @@ struct Snapshot {
     uint64_t pipePixelHz {};
     unsigned pipeIndex {}; // Display pipe, not physical HDMI DDI or framebuffer index.
     Display13Transcoder::Bindings transcoders;
+    uint64_t basePipePixelHz {}; // Optional unscaled transcoder dotclock for WM_LINETIME (0 -> pipePixelHz).
 };
 // FlushTriggerPackets writes these native packets in append order. A flip
 // queued after WM enable may supersede the surface sampled at enable time.
@@ -289,9 +290,11 @@ inline TriggerSurfaces triggerSurfaces(const TriggerPacket *packets,uint32_t cou
 // 10+ (including Display 13 pipes and 32bpp RGB planes) processes two pixels
 // per CDCLK (Linux i915 intel_pixel_rate_to_cdclk / glk_plane_min_cdclk).
 inline bool clockFits(const Snapshot &s,uint64_t nativeHz) {
+    const uint64_t lineTimeHz=s.basePipePixelHz ? s.basePipePixelHz : s.pipePixelHz;
     return s.primary && s.primary->status==Status::Complete && nativeHz &&
         s.primary->pixelHz && s.primary->pixelHz<=nativeHz && s.pipePixelHz &&
-        s.pipePixelHz<=nativeHz && s.pipeLineTime==pipeLineTime(s.primary->htotal,s.pipePixelHz) &&
+        s.pipePixelHz<=nativeHz && lineTimeHz<=s.pipePixelHz &&
+        s.pipeLineTime==pipeLineTime(s.primary->htotal,lineTimeHz) &&
         (!s.cursorActive || (s.cursor && s.cursor->status==Status::Complete &&
             s.cursor->pixelHz && s.cursor->pixelHz<=nativeHz));
 }
