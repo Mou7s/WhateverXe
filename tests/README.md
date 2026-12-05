@@ -442,3 +442,17 @@ boundary. The existing Display13 PWM branch also makes no AUX calls and preserve
 the modeled sink. `profile_admission` and `framebuffer_common[_native]` separately
 protect Display12 backend selection and installation dispatch; their combination
 is not a full kernel startup replay.
+
+`display13_wake_gate_cpp` and `display13_wake_gate` cover the Display13
+sleep/wake `IOWorkLoop` gate acquisition and BAR0 settle contract from
+[issue #252](https://github.com/b00t0x/WhateverXe/issues/252). The C++ job
+checks bounded spin/sleep retry limits, immediate and last-attempt success,
+permanent-contention timeout, BAR0 `0xFFFFFFFF` settling/timeout, PG0 fuse wait,
+and `WEXDisplay13WakeGate` statistics. The Python job executes the production
+`prepareDisplay13Wake`, `wrapAlderLakeNPowerRestore`, `stopDisplay13Engine`, and
+`wrapAlderLakeNPowerOverride` bodies under a strict lock-order and refcount
+harness: `c.lock` must be dropped before acquiring `c.workLoop` (canonical
+`workLoop -> c.lock` order) or sleeping on BAR0, post-wait state changes must
+fail closed without leaking locks or references, and four semantic mutations
+must be rejected. Real IOKit scheduling, PCI D3->D0 resume timing, and physical
+panel wake require hardware validation.
