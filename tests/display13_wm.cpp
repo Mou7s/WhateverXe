@@ -311,14 +311,34 @@ int main() {
     // An invalid read remains a fault, even at the live-register boundary.
     LatchIO invalidLive(p);invalidLive.oldSurface=true;invalidLive.regs[0x701AC]=UINT32_MAX;
     assert(latch(invalidLive,invalidLive.snapshot(p)).status==Status::Readback);
+    // Display 10+/13 processes two pixels per CDCLK; nativeHz == 2 * CDCLK.
     auto clockPlan=committed.snapshot(p);
-    assert(clockFits(clockPlan,1305600000) && clockFits(clockPlan,297000000));
-    assert(!clockFits(clockPlan,296999999));
+    assert(clockFits(clockPlan,1305600000) && clockFits(clockPlan,148500000));
+    assert(!clockFits(clockPlan,148499999));
     auto fasterCursor=cursor;fasterCursor.pixelHz=200000000;
     auto cursorClockPlan=committed.snapshot(p,&fasterCursor);
-    assert(clockFits(cursorClockPlan,400000000) && !clockFits(cursorClockPlan,399999999));
+    assert(clockFits(cursorClockPlan,200000000) && !clockFits(cursorClockPlan,199999999));
     clockPlan.pipePixelHz=200000000;clockPlan.pipeLineTime=pipeLineTime(p.htotal,clockPlan.pipePixelHz);
-    assert(!clockFits(clockPlan,384000000));
+    assert(clockFits(clockPlan,384000000) && !clockFits(clockPlan,199999999));
+    // Pipe-scaler HiDPI downscaling (4608x2592 -> 3840x2160@60Hz: width > htotal,
+    // height > vtotal, adjusted plane pixel clock > 1*CDCLK but <= 2*CDCLK).
+    const auto scaledLat=decodeLatency(0x63503300U,0x9B9B9B9BU,35U);
+    assert(scaledLat.status==Status::Complete);
+    const auto scaledPlan=plan(4608,4400,855360000ULL,984,scaledLat,true,true,2592);
+    assert(scaledPlan.status==Status::Complete && scaledPlan.normal[0].enable && scaledPlan.sagv.enable);
+    LatchIO scaledIO(scaledPlan);
+    scaledIO.clock=1305600000ULL;
+    scaledIO.regs[0x60000]=((4400U-1)<<16)|(3840U-1);
+    scaledIO.regs[0x6000C]=((2250U-1)<<16)|(2160U-1);
+    scaledIO.regs[0x70180]=0x82001000U;
+    scaledIO.regs[0x70190]=((2592U-1)<<16)|(4608U-1);
+    scaledIO.regs[0x7027C]=0x03FF0028U;
+    scaledIO.regs[0x45270]=pipeLineTime(4400,594000000ULL);
+    auto scaledSnap=scaledIO.snapshot(scaledPlan);
+    scaledSnap.pipePixelHz=594000000ULL;
+    scaledSnap.pipeLineTime=scaledIO.regs[0x45270];
+    assert(clockFits(scaledSnap,1305600000ULL) && !clockFits(scaledSnap,855359999ULL));
+    assert(latch(scaledIO,scaledSnap).status==Status::Complete);
     LatchIO afterCrawl(p);afterCrawl.clock=1305600000;
     assert(latch(afterCrawl,afterCrawl.snapshot(p)).status==Status::Complete && afterCrawl.writes.empty());
     LatchIO sameFrame(p);sameFrame.frozen=true;
@@ -469,7 +489,11 @@ int main() {
     assert(!linearLevel(1920,2200,148500000,5000,4096).enable);
     assert(linearLevel(64,100,10000000,3,100).blocks==3); // Both byte counts below one block select method2.
     assert(!linearLevel(0,2200,148500000,3,2008).enable);
-    assert(!linearLevel(1920,1900,148500000,3,2008).enable);
+    assert(!linearLevel(1920,0,148500000,3,2008).enable);
+    assert(!yTiledLevel(1920,0,148500000,3,2008).enable);
+    // Hardware pipe-scaler downscaling (mirroring / HiDPI) legitimately has width > htotal.
+    assert(linearLevel(1920,1900,148500000,3,2008).enable);
+    assert(yTiledLevel(3840,3320,480000000,3,2008).enable);
     assert(!linearLevel(1920,2200,0,3,2008).enable);
     // All supported arithmetic remains bounded even at maximum PCODE block time.
     assert(!linearLevel(16384,16384,2000000000ULL,65793,4096).enable);
