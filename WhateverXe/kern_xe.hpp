@@ -557,6 +557,7 @@ private:
  static bool display13PanelHealthy();
  static bool display13PanelPowerReference(bool acquire);
  static bool display13PanelCapture(void *controller);
+ static bool display13BootPanelPowerCycle(void *controller);
  static void display13PanelTiming(void *controller,bool apply);
  static bool display13PanelAUX(void *controller,uint32_t brightness,unsigned action);
  static uint32_t display13PanelBrightness(void *controller,uint32_t brightness);
@@ -831,6 +832,7 @@ private:
  bool processDisplay13Shutdown(KernelPatcher &,size_t,mach_vm_address_t,size_t);
  static uint32_t wrapDisplay13Shutdown(void *,void *);
  static void finishDisplay13TCShutdown(void *);
+ static void finishDisplay13PanelShutdown(void *);
  mach_vm_address_t orgDisplay13Shutdown {},display13ShutdownPowerCaller {};
  __attribute__((noinline)) bool processFramebufferCommon(KernelPatcher &,size_t,mach_vm_address_t,size_t);
  bool framebufferTrainingHooksReady {};

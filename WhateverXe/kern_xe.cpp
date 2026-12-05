@@ -4845,6 +4845,7 @@ struct Display13FBPowerContext {
     // consumes it; teardown, unreadable state and native DSC training do not.
     bool bootPanelDSCCheckPending {};
     bool bootPanelCMTGSecondary {};
+    bool bootPanelPowerCycled {};
     Display13FBMemory::Readout firmwarePlane; // Complete only while the original slot is eligible.
     bool bootDP {}; // Board protocol captured with the protected boot reference.
     Display13TC::DPRetainedLink tcDPLink[4];
@@ -10724,8 +10725,10 @@ void XE::wrapAlderLakeNPowerOverride(void *power,bool enable) {
 	// Return idle TC PHY ownership while its access lease is still usable.
 	// Ordinary display/system sleep override calls keep their existing policy.
 	if(!enable && callbackXE->display13ShutdownPowerCaller &&
-	   reinterpret_cast<uintptr_t>(__builtin_return_address(0))==callbackXE->display13ShutdownPowerCaller)
+	   reinterpret_cast<uintptr_t>(__builtin_return_address(0))==callbackXE->display13ShutdownPowerCaller) {
 		finishDisplay13TCShutdown(c.controller);
+		finishDisplay13PanelShutdown(c.controller);
+	}
 	// override(true) is only reached by the donor's simulator backend; our
 	// physical object has simulator=0. Do not force unrelated DDI/AUX domains.
 	if(!enable)stopDisplay13Engine(power,true);
@@ -13216,12 +13219,38 @@ void XE::finishDisplay13TCShutdown(void *controller) {
  IORegistryEntry::getRegistryRoot()->setProperty("WEXDisplay13TCShutdown",record,sizeof(record));
 }
 
+void XE::finishDisplay13PanelShutdown(void *controller) {
+ auto self=callbackXE;auto &c=display13FBPower;
+ if(!c.lock || !c.panelLock || !self->display13FramebufferRequested || !self->adlnOutputWiring.panel)return;
+ IOLockLock(c.lock);
+ const auto ddi=self->firmwarePorts.panel.ddi;
+ bool powered=false,idle=false;
+ if(display13PanelTarget(controller) && c.bridge.begun && !c.bridge.state.suspended &&
+    ddi<2 && !c.bridge.nativeDDIRefs(ddi) && !c.bridge.nativeAUXRefs(ddi)) {
+  idle=true;
+  if(display13PanelPowerReference(true)) {
+   Display13FBPanelIO io{c.map};
+   const auto status=io.read(0xC7200);
+   powered=status!=UINT32_MAX && (status&0x80000000U)!=0;
+   (void)display13PanelPowerReference(false);
+  }
+ }
+ IOLockUnlock(c.lock);
+ uint32_t result=0;
+ if(powered)result=wrapDisplay13PanelPower(controller,0);
+ uint32_t record[5] {1,static_cast<uint32_t>(idle),static_cast<uint32_t>(powered),result,static_cast<uint32_t>(!powered || !result)};
+ IORegistryEntry::getRegistryRoot()->setProperty("WEXDisplay13PanelShutdown",record,sizeof(record));
+}
+
 uint32_t XE::wrapDisplay13Shutdown(void *controller,void *fb) {
  const auto result=FunctionCast(wrapDisplay13Shutdown,callbackXE->orgDisplay13Shutdown)(controller,fb);
  // hwShutdown is called by the donor only for system power-off/restart.
  // A disconnected sink's hotplug path already does this; a connected sink
  // still needs mode0 after its scanout/link stop, even while another FB lives.
- if(!result)finishDisplay13TCShutdown(controller);
+ if(!result) {
+  finishDisplay13TCShutdown(controller);
+  finishDisplay13PanelShutdown(controller);
+ }
  return result;
 }
 
@@ -14551,6 +14580,32 @@ bool XE::display13PanelCapture(void *controller) {
  }
  IOLockUnlock(c.lock);return ok;
 }
+// On warm reboot (macOS restart or Windows->macOS), firmware may leave eDP
+// panel Vcc continuously powered (PPS status bit31 set). When boot-link
+// retention is declined and LightUpEDP runs a full native bring-up, perform a
+// one-shot PPS power cycle (off + T12 -> on) so the sink TCON/DPCD resets
+// cleanly before native link training.
+bool XE::display13BootPanelPowerCycle(void *controller) {
+ auto &c=display13FBPower;
+ if(!c.lock || !c.panelLock)return false;
+ IOLockLock(c.lock);
+ if(!display13PanelTarget(controller)){IOLockUnlock(c.lock);return false;}
+ if(!c.bootPanel || c.bootPanelPowerCycled){IOLockUnlock(c.lock);return true;}
+ Display13FBPanelIO io{c.map};
+ if(!display13PanelPowerReference(true)){IOLockUnlock(c.lock);return false;}
+ const auto status=io.read(0xC7200);
+ const bool pgReleased=display13PanelPowerReference(false);
+ if(!pgReleased || status==UINT32_MAX){c.panelFaulted=true;IOLockUnlock(c.lock);return false;}
+ if(!(status&0x80000000U)){c.bootPanelPowerCycled=true;IOLockUnlock(c.lock);return true;}
+ IOLockUnlock(c.lock);
+ const auto offResult=wrapDisplay13PanelPower(controller,0);
+ const auto onResult=offResult?UINT32_MAX:wrapDisplay13PanelPower(controller,2);
+ const bool ok=!offResult && !onResult;
+ if(ok){IOLockLock(c.lock);c.bootPanelPowerCycled=true;IOLockUnlock(c.lock);}
+ uint32_t record[5] {1,1,offResult,onResult,static_cast<uint32_t>(ok)};
+ IORegistryEntry::getRegistryRoot()->setProperty("WEXDisplay13BootPanelPowerCycle",record,sizeof(record));
+ return ok;
+}
 void XE::display13PanelTiming(void *controller,bool apply) {
  if(!display13PanelCapture(controller) || !apply)return;
  auto &c=display13FBPower;IOLockLock(c.lock);
@@ -14940,7 +14995,8 @@ bool XE::adlsCapturePanelPWM(void *controller) {
 }
 uint32_t XE::wrapADLSLightUpEDP(void *controller,void *fb,void *path,const void *timing) {
  auto s=callbackXE;
- if(s->display13FramebufferRequested && s->adlnOutputWiring.panel && !display13PanelCapture(controller))return kIOReturnNotReady;
+ if(s->display13FramebufferRequested && s->adlnOutputWiring.panel &&
+    (!display13PanelCapture(controller) || !display13BootPanelPowerCycle(controller)))return kIOReturnNotReady;
  if(s->adlsDisplaySelected && s->adlsWiring.panel) {
   if(!adlsCapturePanelPWM(controller))return kIOReturnNotReady;
   *reinterpret_cast<uint32_t *>(static_cast<uint8_t *>(controller)+0xE60)=s->adlsPanelPWM.period;
