@@ -4976,7 +4976,8 @@ static uint32_t adlnSharedGT(const void *controller) {
 // validation; they never follow native map objects or read GGTT entries.
 static bool display13FBAssociations(const void *controller,size_t controllerBytes,
                              const void *fb,size_t fbBytes,uintptr_t owner) {
- if(!Display13FBMemory::associations(controller,controllerBytes,fb,fbBytes,owner,true,dsiLogicalSurface(fb)))return false;
+ const auto logical=Display13FBMemory::resolvedLogicalSurface(fb,fbBytes,owner,dsiLogicalSurface(fb));
+ if(!Display13FBMemory::associations(controller,controllerBytes,fb,fbBytes,owner,true,logical))return false;
  const auto surface=Display13FBMemory::field<uintptr_t>(fb,0x4348);
  return Display13FBMemory::publishedSurface(display13FBPower.pipe,fb,surface);
 }
@@ -4991,10 +4992,12 @@ static TGLFBBinding::Readout adlnInspectPathBinding(IOService *fb,OSObject *path
 		fb->getMetaClass()->getClassSize()<0x4B90 || path->getMetaClass()->getClassSize()<0x3730)return {};
 	auto plane=Display13FBMemory::field<OSObject *>(path,0x32C8);
 	auto port=Display13FBMemory::field<OSObject *>(path,0x3648);
+	const auto owner=display13FBExpectedOwner(controller);
 	const TGLFBBinding::Objects objects {
 		{controller,controller->getMetaClass()->getClassSize()}, {fb,fb->getMetaClass()->getClassSize()},
 		{path,path->getMetaClass()->getClassSize()}, {plane,plane ? plane->getMetaClass()->getClassSize() : 0},
-		{port,port ? port->getMetaClass()->getClassSize() : 0}, display13FBExpectedOwner(controller),dsiLogicalSurface(fb)
+		{port,port ? port->getMetaClass()->getClassSize() : 0}, owner,
+		Display13FBMemory::resolvedLogicalSurface(fb,fb->getMetaClass()->getClassSize(),owner,dsiLogicalSurface(fb))
 	};
 	return TGLFBBinding::inspect(objects,platform,wiring,attached);
 }
@@ -5460,7 +5463,8 @@ static Display13FBMemory::Readout display13FBInspectMemory(IOService *fb,bool bo
 		Display13SurfaceIO io {c.map,pipe};
 		const auto reserve=owner ? Display13FBMemory::field<uint32_t>(reinterpret_cast<void *>(owner),0x13C0) : 0;
 		c.pipe[pipe].scanout=Display13FBMemory::inspectSurface(io,controller,controller->getMetaClass()->getClassSize(),
-			fb,fb->getMetaClass()->getClassSize(),owner,reserve,(c.map->getLength()-0x800000)/8*4096,xelpMemory,dsiLogicalSurface(fb));
+			fb,fb->getMetaClass()->getClassSize(),owner,reserve,(c.map->getLength()-0x800000)/8*4096,xelpMemory,
+			Display13FBMemory::resolvedLogicalSurface(fb,fb->getMetaClass()->getClassSize(),owner,dsiLogicalSurface(fb)));
 		adlnPublishMemory("N97FBAcceleratorBacking",pipe,&c.pipe[pipe].scanout,sizeof(c.pipe[pipe].scanout));
 		const auto prefix=__atomic_load_n(&display13FBGTT.sharedPoolPrefix,__ATOMIC_ACQUIRE);
 		const bool dualReservation=prefix && prefix==reserve && adlnSysMemOwner(controller,Display13FBMemory::pool(controller));
@@ -7876,7 +7880,8 @@ bool XE::display13TrainingPath(void *path,uint32_t &ddi,uint32_t &pipe) {
    Display13FBMemory::field<uint32_t>(path,0x3644)==1 &&
    !Display13FBMemory::field<uint32_t>(fb,0x49E8) && !Display13FBMemory::field<uint32_t>(fb,0x4A00) &&
    Display13FBMemory::associations(s->adlnTopologyController,0x1C20,fb,fb->getMetaClass()->getClassSize(),
-    display13FBExpectedOwner(s->adlnTopologyController),true);
+    display13FBExpectedOwner(s->adlnTopologyController),true,
+    Display13FBMemory::resolvedLogicalSurface(fb,fb->getMetaClass()->getClassSize(),display13FBExpectedOwner(s->adlnTopologyController),dsiLogicalSurface(fb)));
   if(found){ddi=lease.ddi;pipe=lease.pipe;}break;
  }
  IORecursiveLockUnlock(s->tglPathPoolLock);return found;
@@ -9330,7 +9335,8 @@ bool XE::adlnFreeStoppedPipe(IOService *fb) {
     bool pinned=false;for(const auto &stored:display13FBSysMem.slot)if(stored.framebuffer==fb && stored.buffer)pinned=true;
     const bool noResource=controller && slot==0xFF && !surface && !pinned &&
         Display13FBMemory::bitmapValid(count,used,mask) &&
-        Display13FBMemory::associations(controller,0x1C20,fb,fb->getMetaClass()->getClassSize(),display13FBExpectedOwner(controller),true) &&
+        Display13FBMemory::associations(controller,0x1C20,fb,fb->getMetaClass()->getClassSize(),display13FBExpectedOwner(controller),true,
+            Display13FBMemory::resolvedLogicalSurface(fb,fb->getMetaClass()->getClassSize(),display13FBExpectedOwner(controller),dsiLogicalSurface(fb))) &&
         (pipe>=3 || (!__atomic_load_n(&c.pipe[pipe].publishedScanout,__ATOMIC_ACQUIRE) && !c.pipe[pipe].scanout.record));
     bool ready=pipe<3 && controller && callbackXE->display13FBLifecycleHooksReady && !c.memoryFaulted && !c.clockFaulted &&
         !c.bridge.state.faulted && !c.dbuf.faulted && !(c.dbuf.updating&(1U<<pipe)) &&
@@ -9908,12 +9914,14 @@ void XE::adlnWMSetup(OSObject *plane,OSObject *path,bool cursor) {
 	auto fb=plane && plane->getMetaClass()->getClassSize()>=0x1C8 ? Display13FBMemory::field<IOService *>(plane,0x68) : nullptr;
 	auto controller=static_cast<IOService *>(c.controller);
 	auto port=path && path->getMetaClass()->getClassSize()>=0x3730 ? Display13FBMemory::field<OSObject *>(path,0x3648) : nullptr;
+	const auto owner=display13FBExpectedOwner(controller);
 	const TGLFBBinding::Objects objects {
 		{controller,controller ? controller->getMetaClass()->getClassSize() : 0},
 		{fb,fb ? fb->getMetaClass()->getClassSize() : 0},
 		{path,path ? path->getMetaClass()->getClassSize() : 0},
 		{plane,plane ? plane->getMetaClass()->getClassSize() : 0},
-		{port,port ? port->getMetaClass()->getClassSize() : 0},display13FBExpectedOwner(controller),dsiLogicalSurface(fb)
+		{port,port ? port->getMetaClass()->getClassSize() : 0},owner,
+		Display13FBMemory::resolvedLogicalSurface(fb,fb ? fb->getMetaClass()->getClassSize() : 0,owner,dsiLogicalSurface(fb))
 	};
 	const auto binding=TGLFBBinding::inspect(objects,callbackXE->adlnPlatform,callbackXE->adlnOutputWiring);
 	uint64_t bindingRecord[] {1,static_cast<uint32_t>(binding.status),binding.framebuffer,binding.pipe,binding.ddi,binding.plane,

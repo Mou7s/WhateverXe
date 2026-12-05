@@ -18,7 +18,7 @@ static unsigned selectedPipe;
 namespace TGLFBBinding {
  enum class Status {Unavailable,Complete};
  struct Object {void *p;unsigned size;};
- struct Objects {Object controller,fb,path,plane,port;unsigned owner;bool logical;};
+ struct Objects {Object controller,fb,path,plane,port;uintptr_t owner,logical;};
  struct Result {Status status;unsigned framebuffer,pipe,ddi,plane;};
  Result inspect(const Objects&,void*,unsigned){return {Status::Complete,selectedPipe,selectedPipe,selectedPipe,0};}
 }
@@ -35,8 +35,8 @@ struct IORegistryEntry {
  void setProperty(const char *name,const void *p,unsigned size){records[name]=std::vector<uint8_t>((const uint8_t*)p,(const uint8_t*)p+size);}
  void *getProperty(const char *name){return records.count(name)?this:nullptr;}
 };
-unsigned display13FBExpectedOwner(void*){return 0;}
-bool dsiLogicalSurface(void*){return true;}
+uintptr_t display13FBExpectedOwner(void*){return 0;}
+uintptr_t dsiLogicalSurface(void*){return 0;}
 void adlnFault(bool &f,unsigned){f=true;}
 struct XE {
  bool display13FBWatermarkHooksReady=true;void *adlnPlatform{};unsigned adlnOutputWiring=0;
