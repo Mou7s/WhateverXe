@@ -149,6 +149,27 @@ Metal pixel reproducers on hardware to qualify the correction.
 The correction and independent GPU reproducers were contributed by Rulez777
 in the [Surface Laptop 4 project](https://github.com/Rulez777/Surface-Laptop-4-Tahoe-Hackintosh/tree/be9491b67ea0c9c021cff3dc6b0b985f4fa33b34/research/graphics-v017-tests).
 
+`tgl_noccs` and `tgl_noccs_native` cover the opt-in `-wex-noccs` installer and
+its exact donor `EnableMultiContext` (bit 33 of `IntelAccelerator+0x1190`)
+producer and consumers. When `-wex-noccs` is absent, the installer performs no
+symbol lookup or patch write, preserves native CCS behavior and keeps admission
+ready while publishing `TGLNoCCSReady=false`. When `-wex-noccs` is present, it
+guards `populateAccelConfig` (`0x270E8`), `initModeRegisters` (`0x28E1A`),
+`"EnableMultiContext"` (`0x94AC6`), the `0x27488..0x274BC` bit-33 store block
+and the `0x28E7E..0x28EA6` `RCU_MODE` (`0x14800`) consumer invariant before
+patching `0x27499` (`andl %ebx, %eax` to `xorl %eax, %eax`). Every guarded byte
+flip, symbol or size failure and pre/post-write patcher failure preserves the
+input image and fails closed into `tglAcceleratorReady` (also checked in
+`accelerator_resources`). Seven semantic mutations check opt-in gating, patch
+bytes, symbol/string/RCU_MODE guards and post-write rollback. `tgl_noccs_native`
+requires `--accelerator` and executes the real donor x86-64 `populateAccelConfig`,
+`start` (`0x240E6..0x240F5` clearing CCS0 bit 1 in `+0x1300`), `initModeRegisters`
+(`0x28E7E..0x28EBA` clearing `RCU_MODE[0]` with write-mask bit 16 and skipping
+`0xCE90` even with nonzero bits 63:34 and WA bit `0x1C` set), and compute
+context-parameter selection (`0x28C01` and `0x2FDBA` falling back from CCS0 to
+RCS0) in RAM. Hardware forcewake, MMIO timing, scheduler lifecycle and live GPU
+stability remain outside CPU replay and require hardware validation.
+
 `tgl_recovery` runs the production wrapper and helper against ABI-matched
 reset, scheduler, event-machine, submit and wait callees. The exact TGL donor's
 successful non-render branch provides the increment/submit/one-second wait
