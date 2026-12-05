@@ -10045,7 +10045,13 @@ void XE::wrapAlderLakeNPipeWMSetup(IOService *controller,IOService *fb,OSObject 
 		auto crtc=params ? params : reinterpret_cast<uint8_t *>(path)+0x128;
 		const auto htotal=((Display13FBMemory::field<uint32_t>(crtc,0x10)>>16)&0x3FFF)+1;
 		auto adjust=reinterpret_cast<uint64_t (*)(void *,void *,void *,bool,void *)>(callbackXE->adlnAdjustPixelClock);
-		const auto pixel=adjust(controller,fb,path,true,crtc);
+		// WM_LINETIME (0x45270) is the physical transcoder scanline duration
+		// (Intel PRM / Linux i915 intel_get_linetime_us): use the unscaled base
+		// pipe dotclock at path+0x118 (doubled for dual-pipe fb+0x425C) so
+		// pipe-scaler downscaling does not shrink WM_LINETIME below GOP/hardware.
+		auto basePixel=Display13FBMemory::field<uint64_t>(path,0x118);
+		if(basePixel && Display13FBMemory::field<uint8_t>(fb,0x425C))basePixel<<=1;
+		const auto pixel=basePixel ? basePixel : adjust(controller,fb,path,true,crtc);
 		const auto value=Display13WM::pipeLineTime(htotal,pixel);
 		*reinterpret_cast<uint32_t *>(static_cast<uint8_t *>(crtc)+0x84)=value;
 		if(!value)adlnFault(c.watermarkFaulted,__LINE__);
@@ -10256,13 +10262,16 @@ Display13WM::Latch XE::adlnVerifyWMLatch(IOService *fb,uint64_t nativeHz,uint64_
 	} io {c.map};
 	auto adjust=reinterpret_cast<uint64_t (*)(void *,void *,void *,bool,void *)>(callbackXE->adlnAdjustPixelClock);
 	const auto pipePixel=adjust(c.controller,fb,path,true,nullptr);
+	auto basePipePixel=Display13FBMemory::field<uint64_t>(path,0x118);
+	if(basePipePixel && Display13FBMemory::field<uint8_t>(fb,0x425C))basePipePixel<<=1;
+	if(!basePipePixel || basePipePixel>pipePixel)basePipePixel=pipePixel;
     const auto primaryRaw=Display13DBUF::hardwareRaw(c.dbuf,pipe,c.dbuf.pipe[pipe].primary);
     const auto cursorRaw=Display13DBUF::hardwareRaw(c.dbuf,pipe,c.dbuf.pipe[pipe].cursor);
     if(primaryRaw==UINT32_MAX || cursorRaw==UINT32_MAX) {result.status=Display13WM::Status::Input;return result;}
 	const Display13WM::Snapshot expected {
 		&c.pipe[pipe].wm[0],&c.pipe[pipe].wm[1],primaryRaw,cursorRaw,
 		c.pipe[pipe].wmSurface[0],c.pipe[pipe].wmSurface[1],readout.read(0x45004),nativeHz,c.pipe[pipe].wm0Only[0],cursor,
-		Display13WM::pipeLineTime(c.pipe[pipe].wm[0].htotal,pipePixel),pipePixel,pipe,c.transcoders
+		Display13WM::pipeLineTime(c.pipe[pipe].wm[0].htotal,basePipePixel),pipePixel,pipe,c.transcoders,basePipePixel
 	};
 	if(!Display13WM::clockFits(expected,targetHz)) {result.status=Display13WM::Status::Input;return result;}
 	return Display13WM::latch(io,expected);

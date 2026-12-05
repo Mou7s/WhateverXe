@@ -339,6 +339,28 @@ int main() {
     scaledSnap.pipeLineTime=scaledIO.regs[0x45270];
     assert(clockFits(scaledSnap,1305600000ULL) && !clockFits(scaledSnap,855359999ULL));
     assert(latch(scaledIO,scaledSnap).status==Status::Complete);
+    // Pipe-scaler downscale (2880x1800 -> 2560x1600@60Hz): WM_LINETIME uses unscaled
+    // base pipe dotclock (276.48 MHz -> 79 = 0x4f), while clockFits still enforces
+    // the scaler-adjusted pipePixelHz (349.91 MHz) against CDCLK.
+    const auto edpScaled=plan(2880,2720,349907343ULL,984,scaledLat,true,true,1800);
+    assert(edpScaled.status==Status::Complete);
+    LatchIO edpIO(edpScaled);
+    edpIO.clock=614400000ULL;
+    edpIO.regs[0x60000]=((2720U-1)<<16)|(2560U-1);
+    edpIO.regs[0x6000C]=((1694U-1)<<16)|(1600U-1);
+    edpIO.regs[0x70180]=0x82001000U;
+    edpIO.regs[0x70190]=((1800U-1)<<16)|(2880U-1);
+    edpIO.regs[0x7027C]=0x03FF0028U;
+    edpIO.regs[0x45270]=pipeLineTime(2720,276480000ULL);
+    assert(edpIO.regs[0x45270]==0x4f);
+    auto edpSnap=edpIO.snapshot(edpScaled);
+    edpSnap.pipePixelHz=349907343ULL;
+    edpSnap.basePipePixelHz=276480000ULL;
+    edpSnap.pipeLineTime=edpIO.regs[0x45270];
+    assert(clockFits(edpSnap,614400000ULL) && !clockFits(edpSnap,349907342ULL));
+    assert(latch(edpIO,edpSnap).status==Status::Complete);
+    edpIO.regs[0x45270]=pipeLineTime(2720,349907343ULL); // 0x3f must be rejected
+    assert(latch(edpIO,edpSnap).status==Status::Readback);
     LatchIO afterCrawl(p);afterCrawl.clock=1305600000;
     assert(latch(afterCrawl,afterCrawl.snapshot(p)).status==Status::Complete && afterCrawl.writes.empty());
     LatchIO sameFrame(p);sameFrame.frozen=true;
