@@ -217,6 +217,7 @@ static void display13FBPowerRecord(uint64_t *, unsigned, bool, const Display13Po
 static void adlnPublishPowerRecord(const char *, uint64_t *) {}
 static bool display13RetainedEngine(bool) { return true; }
 static void finishDisplay13TCShutdown(void *) {}
+static void finishDisplay13PanelShutdown(void *) {}
 
 namespace Display13FBMemory {
 static unsigned boundPipe(const PipeCtx (&)[3], IOService *) { return 3; }
