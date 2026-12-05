@@ -5507,10 +5507,12 @@ static Display13FBMemory::Readout display13FBInspectMemory(IOService *fb,bool bo
     const auto tc=Display13TC::Boot::capture(io,bootScanout && c.bridge.bootPort>=3,c.bridge.bootPort,0);
     const bool dp=bootScanout && c.bootDP;
     auto &source=c.displayScratch;AlderLakeN::readDisplay(io,dp,source);
+	const auto owner=display13FBExpectedOwner(controller);
 	return Display13FBMemory::inspect(io,controller,controller->getMetaClass()->getClassSize(),
-		fb,fb->getMetaClass()->getClassSize(),aperture->getLength(),xelpMemory,bootScanout,display13FBExpectedOwner(controller),c.bridge.bootPort,
+		fb,fb->getMetaClass()->getClassSize(),aperture->getLength(),xelpMemory,bootScanout,owner,c.bridge.bootPort,
         c.bridge.bootPort>=3 ? &tc : nullptr,dp?&source:nullptr,
-        c.bootPanel,bootScanout && c.transcoders.dsi(0) ? &c.bootDSI : nullptr,c.clippedDSIBootSize);
+        c.bootPanel,bootScanout && c.transcoders.dsi(0) ? &c.bootDSI : nullptr,c.clippedDSIBootSize,
+        Display13FBMemory::resolvedLogicalSurface(fb,fb->getMetaClass()->getClassSize(),owner,dsiLogicalSurface(fb)));
 }
 }
 
