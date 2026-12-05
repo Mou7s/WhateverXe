@@ -44,6 +44,7 @@ struct XE {
  struct {unsigned panel=0;}adlnOutputWiring;
  static bool display13PanelHealthy(){assert(false);return false;}
  static bool display13PanelCapture(void*){assert(false);return false;}
+ static bool display13BootPanelPowerCycle(void*){assert(false);return false;}
  static uint32_t display13PanelBrightness(void*,uint32_t){assert(false);return 1;}
  static void display13PanelPWMEnable(void*){assert(false);}
 

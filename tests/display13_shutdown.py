@@ -4,7 +4,7 @@ from pathlib import Path
 import re,subprocess,tempfile,sys
 root=Path(__file__).resolve().parents[1]
 s=(root/'WhateverXe/kern_xe.cpp').read_text()
-body='\n'.join(re.search(r'(?:void|uint32_t) XE::'+n+r'\(.*?\n\}',s,re.S)[0] for n in ['finishDisplay13TCShutdown','wrapDisplay13Shutdown'])
+body='\n'.join(re.search(r'(?:void|uint32_t) XE::'+n+r'\(.*?\n\}',s,re.S)[0] for n in ['finishDisplay13TCShutdown','finishDisplay13PanelShutdown','wrapDisplay13Shutdown'])
 code=r'''
 #include <cstdint>
 #include <cassert>
@@ -19,14 +19,19 @@ void openGate(IOWorkLoop*g){assert(g->held);g->held=false;}
 struct Port{unsigned id,refs=1;void retain(){++refs;}void release(){assert(refs>1);--refs;}};
 struct Bridge{bool begun=true;struct{bool suspended=false;}state;unsigned ddi[7]{},aux[7]{};
  unsigned nativeDDIRefs(unsigned d){return ddi[d];}unsigned nativeAUXRefs(unsigned d){return aux[d];}};
-struct {Lock*lock;void*controller;IOWorkLoop*workLoop;bool tcSupported=true;Bridge bridge;Port*tcObject[4]{};unsigned tcBusy[4]{};bool tcSignalReady[4]{};}display13FBPower;
+struct Map{uint32_t pps=0;};
+struct Display13FBPanelIO{Map*m;uint32_t read(uint32_t r){assert(r==0xC7200);return m?m->pps:UINT32_MAX;}};
+struct {Lock*lock,*panelLock;void*controller;IOWorkLoop*workLoop;Map*map;bool tcSupported=true;Bridge bridge;Port*tcObject[4]{};unsigned tcBusy[4]{};bool tcSignalReady[4]{};}display13FBPower;
 namespace Display13FBMemory{template<class T>T field(void*p,unsigned off){T v;memcpy(&v,(char*)p+off,sizeof(v));return v;}}
-uint32_t published[8]{};struct IORegistryEntry{static IORegistryEntry*getRegistryRoot(){static IORegistryEntry r;return &r;}void setProperty(const char*,const void*p,size_t n){assert(n==sizeof(published));memcpy(published,p,n);}};
-std::vector<unsigned> events;unsigned modeCalls=0,nativeCalls=0;uint32_t nativeResult=0,modeResult=0;bool shutdownSuspends=false;
+uint32_t published[8]{},panelPublished[5]{};struct IORegistryEntry{static IORegistryEntry*getRegistryRoot(){static IORegistryEntry r;return &r;}void setProperty(const char*k,const void*p,size_t n){if(!strcmp(k,"WEXDisplay13PanelShutdown")){assert(n==sizeof(panelPublished));memcpy(panelPublished,p,n);}else{assert(n==sizeof(published));memcpy(published,p,n);}}};
+std::vector<unsigned> events;unsigned modeCalls=0,nativeCalls=0,panelOffCalls=0;uint32_t nativeResult=0,modeResult=0,panelOffResult=0;bool shutdownSuspends=false,panelTargetOk=true;
 #define FunctionCast(fn,p) reinterpret_cast<decltype(&fn)>(p)
-struct XE{bool display13FBTCHooksReady=true;uintptr_t orgDisplay13Shutdown;
+struct XE{bool display13FBTCHooksReady=true,display13FramebufferRequested=true;struct{unsigned panel=0;}adlnOutputWiring;struct{struct{unsigned ddi=0;}panel;}firmwarePorts;uintptr_t orgDisplay13Shutdown;
  uintptr_t adlnWorkLoopInGate=(uintptr_t)inGate,adlnWorkLoopTryClose=(uintptr_t)tryGate,adlnWorkLoopOpen=(uintptr_t)openGate;
- static void finishDisplay13TCShutdown(void*);static uint32_t wrapDisplay13Shutdown(void*,void*);
+ static bool display13PanelTarget(void*ctl){return panelTargetOk && ctl==display13FBPower.controller;}
+ static bool display13PanelPowerReference(bool){return true;}
+ static uint32_t wrapDisplay13PanelPower(void*ctl,uint32_t st){auto &c=display13FBPower;assert(ctl==c.controller && !c.lock->held && st==0);++panelOffCalls;if(!panelOffResult && c.map)c.map->pps=0;return panelOffResult;}
+ static void finishDisplay13TCShutdown(void*);static void finishDisplay13PanelShutdown(void*);static uint32_t wrapDisplay13Shutdown(void*,void*);
  static uint32_t wrapDisplay13TCMode(Port*p,uint32_t mode){auto &c=display13FBPower;assert(!c.lock->held && c.workLoop->held && mode==0 && p->refs==2 && !c.bridge.state.suspended);++modeCalls;events.push_back(3);if(!modeResult)c.tcObject[p->id]=nullptr;return modeResult;}
 };XE*callbackXE;
 FUNCTIONS
@@ -56,6 +61,20 @@ int main(){
   assert(c.tcObject[0]==&active && c.bridge.ddi[3]==1);
   assert((c.tcObject[1]==nullptr)==(attempted&&test!=8));
   if(test==0){XE::wrapDisplay13Shutdown(controller,nullptr);assert(modeCalls==1);c.tcSignalReady[0]=false;c.bridge.ddi[3]=0;XE::wrapDisplay13Shutdown(controller,nullptr);assert(modeCalls==2&&!c.tcObject[0]);}
+ }
+ // Panel PPS park on shutdown: idle powered panel -> off; busy/off/suspended -> untouched.
+ for(unsigned ptest=0;ptest<4;++ptest){
+  Lock lock,plock;IOWorkLoop gate;Map map;char controller[0xe10]{};auto ptr=&gate;memcpy(controller+0xe00,&ptr,sizeof(ptr));
+  display13FBPower={};auto &c=display13FBPower;c.lock=&lock;c.panelLock=&plock;c.controller=controller;c.workLoop=&gate;c.map=&map;c.tcSupported=false;c.bridge.begun=true;
+  map.pps=(ptest==2)?0:0x80000000;
+  if(ptest==1)c.bridge.ddi[0]=1;
+  if(ptest==3)c.bridge.state.suspended=true;
+  XE x;callbackXE=&x;x.adlnOutputWiring.panel=1;x.orgDisplay13Shutdown=(uintptr_t)nativeShutdown;
+  panelOffCalls=0;panelOffResult=0;nativeResult=0;shutdownSuspends=false;
+  assert(XE::wrapDisplay13Shutdown(controller,nullptr)==0);
+  assert(panelOffCalls==(ptest==0?1U:0U));
+  assert(map.pps==(ptest==0||ptest==2?0U:0x80000000U));
+  assert(!lock.held && !plock.held);
  }
 }
 '''.replace('FUNCTIONS',body)

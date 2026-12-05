@@ -25,11 +25,19 @@ bool display13TCAuxSupported(){return false;}
 bool display13TCPrepareAUX(IOMemoryMap*,unsigned){assert(false);return false;}
 bool display13TCHealthyAUX(IOMemoryMap*,unsigned){assert(false);return false;}
 // PRODUCTION_IO
-struct Context {
- IOMemoryMap *map=nullptr;void *controller=nullptr,*power=nullptr,*access=nullptr;
- Lock *lock=nullptr,*panelLock=nullptr;Display13Power::NativeBridge bridge;Display13Panel::State panel;
- bool clockStopped=false,clockFaulted=false,panelFaulted=false;
-}display13FBPower;
+ struct Context {
+  IOMemoryMap *map=nullptr;void *controller=nullptr,*power=nullptr,*access=nullptr;
+  Lock *lock=nullptr,*panelLock=nullptr;Display13Power::NativeBridge bridge;Display13Panel::State panel;
+  bool clockStopped=false,clockFaulted=false,panelFaulted=false;
+  bool bootPanel=false,bootPanelPowerCycled=false;
+ }display13FBPower;
+ uint32_t bootCycleRecord[5]{};bool bootCyclePublished=false;
+ struct IORegistryEntry {
+  static IORegistryEntry *getRegistryRoot(){static IORegistryEntry r;return &r;}
+  void setProperty(const char *key,const void *p,size_t n){
+   if(!strcmp(key,"WEXDisplay13BootPanelPowerCycle")){assert(n==sizeof(bootCycleRecord));memcpy(bootCycleRecord,p,n);bootCyclePublished=true;}
+  }
+ };
 bool mapping=true;bool adlnWriterMappingBound(){return mapping;}
 unsigned portRefs=0;void *currentPort=nullptr;bool auxOwner=true;unsigned auxCalls=0,failAux=0;
 std::map<uint32_t,uint8_t> sink;
@@ -79,7 +87,7 @@ struct XE {
  static uint32_t wrapDisplay13WriteAUX(void*,uint32_t,void*,uint32_t);
  static bool display13PanelAUX(void*,uint32_t,unsigned);
  static bool display13PanelTarget(void*);static bool display13PanelPowerReference(bool);
- static bool display13PanelCapture(void*);static void display13PanelTiming(void*,bool);
+ static bool display13PanelCapture(void*);static bool display13BootPanelPowerCycle(void*);static void display13PanelTiming(void*,bool);
  static uint32_t display13PanelBrightness(void*,uint32_t);static void display13PanelPWMEnable(void*);
  static uint32_t wrapDisplay13PanelPower(void*,uint32_t);
  static void display13PanelPWMPeriod(void*);
@@ -99,9 +107,9 @@ uint32_t XE::wrapDisplay13WriteAUX(void *p,uint32_t a,void *d,uint32_t n) {
  for(unsigned i=0;i<n;++i)sink[a+i]=static_cast<uint8_t*>(d)[i];return 0;
 }
 // METHODS
-unsigned calls=0;bool timeout=false;uint32_t nativeResult=0;
+unsigned calls=0;bool timeout=false;uint32_t nativeResult=0;std::vector<uint32_t> powerStates;
 uint32_t nativePower(void *controller,uint32_t state) {
- auto &c=display13FBPower;assert(controller==c.controller && !c.lock->held && c.panelLock->held);++calls;
+ auto &c=display13FBPower;assert(controller==c.controller && !c.lock->held && c.panelLock->held);++calls;powerStates.push_back(state);
  assert(c.bridge.nativeRefs(1)==2 && Display13FBMemory::field<unsigned>(c.power,0x20)==2);
  if(state==2)assert(c.map->at(0xC2020)&(1U<<29));
  // Native config invokes the property callback, then proceeds with sequencing.
@@ -124,7 +132,7 @@ struct Fixture {
   map.at(0xC8250)=0xa0000000;map.at(0xC8254)=120000;map.at(0xC8258)=60000;map.at(0xC2020)=0x1234;
   Display13FBPanelIO io{&map};assert(c.bridge.begin(io,0,1).status==Display13Power::Status::Complete);
   assert(Display13Power::publishObject(c.bridge,power,sizeof(power),ctl,sizeof(ctl)));
-  calls=0;timeout=false;nativeResult=0;mapping=true;
+  calls=0;timeout=false;nativeResult=0;mapping=true;powerStates.clear();bootCyclePublished=false;memset(bootCycleRecord,0,sizeof(bootCycleRecord));
  }
  void balanced(){auto &c=display13FBPower;assert(c.bridge.nativeRefs(1)==1 && Display13FBMemory::field<unsigned>(power,0x20)==1 && !owner.held && !pps.held);}
 };
@@ -316,5 +324,34 @@ int main(int argc,char **argv) {
   munmap(image,0x400000);
   puts("PASS exact native LightUpEDP power/train failure exits; original donor counterexamples");
  }
- puts("PASS production Display13 PPS/PWM wrappers: unlocked native calls, balanced/published PG, on/off/failure cleanup, foreign owner rejection");
+ // Warm-reboot one-shot boot eDP PPS power-cycle tests.
+ {
+  unsigned orgLightCalls=0;
+  auto orgLight=+[](void*,void*,void*,const void*)->uint32_t{
+   assert((display13FBPower.map->at(0xC7200)&0x80000000U)!=0);return 0;
+  };
+  // Firmware-lit boot panel (0xC7200 bit31 set): cycles off(0)->on(2) once before LightUpEDP.
+  Fixture warm;display13FBPower.bootPanel=true;warm.map.at(0xC7200)=0x80000000;
+  warm.xe.orgADLSLightUpEDP=reinterpret_cast<uintptr_t>(orgLight);
+  assert(!XE::wrapADLSLightUpEDP(warm.ctl,nullptr,nullptr,nullptr));warm.balanced();
+  assert(display13FBPower.bootPanelPowerCycled && bootCyclePublished && bootCycleRecord[4]==1);
+  assert(powerStates.size()==2 && powerStates[0]==0 && powerStates[1]==2);
+  // Second LightUpEDP must not power-cycle again.
+  powerStates.clear();bootCyclePublished=false;
+  assert(!XE::wrapADLSLightUpEDP(warm.ctl,nullptr,nullptr,nullptr));warm.balanced();
+  assert(powerStates.empty() && !bootCyclePublished);
+  // Boot panel already powered off: marks cycled without touching PPS.
+  Fixture alreadyOff;display13FBPower.bootPanel=true;alreadyOff.map.at(0xC7200)=0;
+  alreadyOff.xe.orgADLSLightUpEDP=reinterpret_cast<uintptr_t>(+[](void*,void*,void*,const void*)->uint32_t{return 0;});
+  assert(!XE::wrapADLSLightUpEDP(alreadyOff.ctl,nullptr,nullptr,nullptr));alreadyOff.balanced();
+  assert(display13FBPower.bootPanelPowerCycled && powerStates.empty() && !bootCyclePublished);
+  // Power-off failure aborts LightUpEDP fail-closed without invoking native LightUpEDP.
+  Fixture failOff;display13FBPower.bootPanel=true;failOff.map.at(0xC7200)=0x80000000;
+  nativeResult=kIOReturnNotReady;
+  failOff.xe.orgADLSLightUpEDP=reinterpret_cast<uintptr_t>(+[](void*,void*,void*,const void*)->uint32_t{assert(false);return 0;});
+  assert(XE::wrapADLSLightUpEDP(failOff.ctl,nullptr,nullptr,nullptr)==kIOReturnNotReady);failOff.balanced();
+  assert(!display13FBPower.bootPanelPowerCycled && bootCyclePublished && bootCycleRecord[4]==0);
+  (void)orgLightCalls;
+ }
+ puts("PASS production Display13 PPS/PWM wrappers: unlocked native calls, balanced/published PG, on/off/failure cleanup, foreign owner rejection, warm-reboot boot PPS power-cycle");
 }
