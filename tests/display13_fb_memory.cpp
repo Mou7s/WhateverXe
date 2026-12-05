@@ -330,6 +330,27 @@ int main() {
     }
     put(shared.framebuffer,0x4338,uint32_t(0xCFU));
     assert(!nativeLogicalSurface(shared.framebuffer,sizeof(shared.framebuffer),owner));
+    // Slot 0 stolen-pool inspection must also admit a matching GPU-scaled logical
+    // surface at fb+0x4340 while still rejecting mismatched or unowned pointers.
+    {Fixture scaledSlot0;put(scaledSlot0.controller,0xC0,owner);
+     put(scaledSlot0.framebuffer,0x4338,uint32_t(0x10U));
+     put(scaledSlot0.framebuffer,0x4340,uintptr_t(0x543200));
+     const auto logical=resolvedLogicalSurface(scaledSlot0.framebuffer,sizeof(scaledSlot0.framebuffer),owner);
+     assert(logical==0x543200);
+     assert(Display13FBMemory::inspect(scaledSlot0,scaledSlot0.controller,sizeof(scaledSlot0.controller),
+         scaledSlot0.framebuffer,sizeof(scaledSlot0.framebuffer),0x10000000,memory,false,owner,1,nullptr,nullptr,false,nullptr,0,logical).status==Status::Complete);
+     assert(Display13FBMemory::inspect(scaledSlot0,scaledSlot0.controller,sizeof(scaledSlot0.controller),
+         scaledSlot0.framebuffer,sizeof(scaledSlot0.framebuffer),0x10000000,memory,true,owner,1,nullptr,nullptr,false,nullptr,0,logical).status==Status::Complete);
+     assert(Display13FBMemory::inspect(scaledSlot0,scaledSlot0.controller,sizeof(scaledSlot0.controller),
+         scaledSlot0.framebuffer,sizeof(scaledSlot0.framebuffer),0x10000000,memory,false,owner).status==Status::Association);
+     assert(Display13FBMemory::inspect(scaledSlot0,scaledSlot0.controller,sizeof(scaledSlot0.controller),
+         scaledSlot0.framebuffer,sizeof(scaledSlot0.framebuffer),0x10000000,memory,false,owner,1,nullptr,nullptr,false,nullptr,0,0x543208).status==Status::Association);
+     assert(Display13FBMemory::inspect(scaledSlot0,scaledSlot0.controller,sizeof(scaledSlot0.controller),
+         scaledSlot0.framebuffer,sizeof(scaledSlot0.framebuffer),0x10000000,memory,false,0,1,nullptr,nullptr,false,nullptr,0,logical).status==Status::Association);
+     put(scaledSlot0.framebuffer,0x4348,uintptr_t(1));
+     assert(Display13FBMemory::inspect(scaledSlot0,scaledSlot0.controller,sizeof(scaledSlot0.controller),
+         scaledSlot0.framebuffer,sizeof(scaledSlot0.framebuffer),0x10000000,memory,false,owner,1,nullptr,nullptr,false,nullptr,0,logical).status==Status::Association);
+    }
     Fixture changedOwner;put(changedOwner.controller,0xC0,owner);changedOwner.changeOwner=true;
     assert(Display13FBMemory::inspect(changedOwner,changedOwner.controller,sizeof(changedOwner.controller),changedOwner.framebuffer,sizeof(changedOwner.framebuffer),0x10000000,memory,true,owner).status==Status::StateChanged);
     Fixture sysmem;put(sysmem.controller,0xE49,uint8_t(1));assert(sysmem.inspect().status==Status::Association);

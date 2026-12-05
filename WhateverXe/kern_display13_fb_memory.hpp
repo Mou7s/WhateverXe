@@ -377,9 +377,10 @@ template<class IO> Readout inspect(IO &io,const void *controller,size_t controll
                                   uint64_t apertureBytes,const XELPMemory::Layout &memory,bool bootScanout=true,uintptr_t expectedOwner=0,
                                   unsigned expectedDDI=1,const Display13TC::Boot *tc=nullptr,
                                   const AlderLakeN::DisplayReadout *dp=nullptr,bool panel=false,
-                                  const XELP::DSI::Readout *dsi=nullptr,uint32_t clippedBootSize=0) {
+                                  const XELP::DSI::Readout *dsi=nullptr,uint32_t clippedBootSize=0,
+                                  uintptr_t logicalSurface=0) {
     Readout r;
-    if (!associations(controller,controllerBytes,framebuffer,framebufferBytes,expectedOwner)) {
+    if (!associations(controller,controllerBytes,framebuffer,framebufferBytes,expectedOwner,false,logicalSurface)) {
         r.status=Status::Association;return r;
     }
     // The first DSI GOP handoff is pipe A/PHY A. A validated description is
@@ -459,7 +460,7 @@ template<class IO> Readout inspect(IO &io,const void *controller,size_t controll
     // including DPT/position changes with an unchanged surface address.
     const auto finalWells=io.read(0x45404);
     if(finalWells==UINT32_MAX || (finalWells&(bootScanout ? 0x403U : 3U))!=(bootScanout ? 0x403U : 3U) || !same(p,pool(controller)) ||
-        !associations(controller,controllerBytes,framebuffer,framebufferBytes,expectedOwner) ||
+        !associations(controller,controllerBytes,framebuffer,framebufferBytes,expectedOwner,false,logicalSurface) ||
         field<uint8_t>(framebuffer,0x4288)!=0 || !(field<uint32_t>(controller,0xDF0)&1) ||
         (bootScanout && (io.read(0x42084)!=dpt || io.read(transReg)!=trans || io.read(confReg)!=conf ||
         io.read(0x7018C)!=position || io.read(0x701A4)!=offset ||
