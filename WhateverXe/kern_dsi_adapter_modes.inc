@@ -441,12 +441,19 @@ bool XE::wrapDSIValidateSource(IOService *fb,void *raw) {
 }
 
 // The adopted DSI scanout is fixed-size. It has no panel-fitter resource
-// transaction, so let the donor select its existing GPU scaling path. Preserve
-// the real OS timing and transform; other framebuffer owners keep native policy.
+// transaction, so let the donor select its existing GPU scaling path. On
+// Display 13, hardware pipe scaler downscaling is also capped at 1 px/CDCLK
+// whereas the TGL donor compares against 2x CDCLK; reject downscaled modes
+// that exceed 1x max CDCLK so macOS falls back to Metal GPU scaling.
 bool XE::wrapDSIScalerSupport(void *scaler,uint32_t outputW,uint32_t outputH,
     uint32_t sourceW,uint32_t sourceH,uint64_t clock,uint32_t flags,bool format) {
     auto fb=scaler ? Display13FBMemory::field<IOService *>(scaler,0x10) : nullptr;
     if(dsiModeTarget(fb))return false;
+    if(callbackXE->display13FramebufferRequested) {
+        const auto maxCdclkHz=__atomic_load_n(&display13FBPower.maxCdclkHz,__ATOMIC_ACQUIRE);
+        if(!Display13WM::scalerFitsCDCLK(outputW,outputH,sourceW,sourceH,clock,maxCdclkHz))
+            return false;
+    }
     return FunctionCast(wrapDSIScalerSupport,callbackXE->orgDSIScalerSupport)(
         scaler,outputW,outputH,sourceW,sourceH,clock,flags,format);
 }

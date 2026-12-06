@@ -414,5 +414,20 @@ template<class IO> Latch latch(IO &io,const Snapshot &s) {
         io.delayUs(1000);
     }
 }
+// Display 12/13 hardware pipe scaler downscaling is capped at 1 pixel per CDCLK
+// (Linux i915 intel_scaler_min_cdclk / skl_scaler_max_scale). Donor
+// AppleIntelScaler::isSupportedByScaler compares against 2x CDCLK from
+// fPllRatioCdClkPair, falsely approving downscaled modes that overflow the
+// pipe scaler. Reject downscaling when pixelHz * max(srcW/dstW, 1) * max(srcH/dstH, 1)
+// exceeds 1x maxCdclkHz so macOS falls back to Metal GPU scaling.
+inline bool scalerFitsCDCLK(uint32_t dstW,uint32_t dstH,uint32_t srcW,uint32_t srcH,
+                            uint64_t pixelHz,uint64_t maxCdclkHz) {
+    if(srcW<=dstW && srcH<=dstH)return true;
+    if(!dstW || !dstH || !maxCdclkHz)return false;
+    const uint64_t scaleW=srcW>dstW ? srcW : dstW;
+    const uint64_t scaleH=srcH>dstH ? srcH : dstH;
+    return static_cast<unsigned __int128>(pixelHz)*scaleW*scaleH <=
+           static_cast<unsigned __int128>(maxCdclkHz)*dstW*dstH;
+}
 }
 #endif

@@ -4872,6 +4872,7 @@ struct Display13FBPowerContext {
     Display13Clock::Readout clock;
     bool clockFaulted {},clockStopped {};
     uint64_t resumeClockHz {};
+    uint64_t maxCdclkHz {}; // 1x hardware maximum CDCLK in Hz (for pipe scaler downscale limit).
     bool memoryFaulted {};
     IOWorkLoop *workLoop {}; // Retained, qualified native IRQ source loop.
     uint64_t powerContext[24] {1}; // Bounded CPU-only execution-context evidence.
@@ -9588,6 +9589,8 @@ Display13Clock::Readout XE::adlnClockReadout(IOService *controller) {
 		OSSafeReleaseNULL(map);
 	}
 	auto &c=display13FBPower;
+	if(const auto nativeMax=r.nativeMaxHz())
+		__atomic_store_n(&c.maxCdclkHz,nativeMax/2,__ATOMIC_RELEASE);
 	if(c.lock) {
 		IOLockLock(c.lock);c.clock=r;
 		if(r.status!=Display13Clock::Status::Complete && !(c.clockStopped && r.status==Display13Clock::Status::Disabled))adlnFault(c.clockFaulted,__LINE__);
