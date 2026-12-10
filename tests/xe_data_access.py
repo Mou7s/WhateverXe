@@ -56,6 +56,11 @@ int main(int argc, char **argv) {
     assert(!allowed(nullptr,true));
     processPresent=false; assert(!allowed((void*)1,true)); processPresent=true;
     pathError=true; assert(!allowed((void*)1,true)); pathError=false;
+    target="/Library/GPUBundles/AppleIntelTGLGraphicsMTLDriver.bundle/Contents/MacOS/CS";
+    assert(allowed((void*)1,true));
+    assert(!allowed((void*)1,false));
+    target="/Library/GPUBundles/AppleIntelTGLGraphicsMTLDriver.bundle/Contents/MacOS/unlisted";
+    assert(!allowed((void*)1,true));
     target="/Library/GPUBundles/AppleIntelTGLGraphicsVADriver.bundle/Contents/MacOS/unlisted";
     assert(!allowed((void*)1,true));
     target="/Library/GPUBundles/XeCompilerAdapter.bundle/Contents/MacOS/adapter.dylib";
@@ -66,11 +71,17 @@ int main(int argc, char **argv) {
     puts("PASS: production access decision, six OS gates, relocation, trust failures, compiler boundary");
 }
 '''
-def va_dependencies(expanded):
-    bundle = pathlib.Path('Library/GPUBundles/AppleIntelTGLGraphicsVADriver.bundle/Contents/MacOS')
-    for family in ('BigSur', 'Monterey', 'Ventura', 'Sonoma', 'Sequoia', 'Tahoe'):
-        payload = expanded / (family+'.pkg') / 'Payload'
-        pending = [bundle / 'AppleIntelTGLGraphicsVADriver']
+def driver_dependencies(expanded):
+    bundles = (
+        pathlib.Path('Library/GPUBundles/AppleIntelTGLGraphicsVADriver.bundle/Contents/MacOS/AppleIntelTGLGraphicsVADriver'),
+        pathlib.Path('Library/GPUBundles/AppleIntelTGLGraphicsMTLDriver.bundle/Contents/MacOS/AppleIntelTGLGraphicsMTLDriver'),
+    )
+    roots = [('installed', expanded)] if (expanded / 'Library/GPUBundles').is_dir() else [
+        (family, expanded / (family+'.pkg') / 'Payload')
+        for family in ('BigSur', 'Monterey', 'Ventura', 'Sonoma', 'Sequoia', 'Tahoe')
+    ]
+    for label, payload in roots:
+        pending = list(bundles)
         visited = set()
         while pending:
             image = pending.pop()
@@ -87,8 +98,8 @@ def va_dependencies(expanded):
                 elif name.startswith('/Library/GPUBundles/'):
                     pending.append(pathlib.Path(name[1:]))
                 elif not name.startswith(('/System/Library/', '/usr/lib/')):
-                    raise ValueError(f'{family}: unresolved dependency {name}')
-        print(f'{family}: '+', '.join(sorted(p.name for p in visited)),flush=True)
+                    raise ValueError(f'{label}: unresolved dependency {name}')
+        print(f'{label}: '+', '.join(sorted(p.name for p in visited)),flush=True)
         yield from ('/'+str(p) for p in sorted(visited))
 
 harness = harness.replace('#include <cstring>', '#include <cstring>\n#include <initializer_list>')
@@ -96,5 +107,5 @@ with tempfile.TemporaryDirectory() as temp:
     cpp=pathlib.Path(temp)/'test.cpp'; exe=pathlib.Path(temp)/'test'
     cpp.write_text(harness)
     subprocess.run(['clang++','-std=c++17','-fsanitize=address,undefined','-I'+str(root/'WhateverXe'),str(cpp),'-o',str(exe)],check=True)
-    paths = list(va_dependencies(pathlib.Path(sys.argv[1]))) if len(sys.argv)>1 else []
+    paths = list(driver_dependencies(pathlib.Path(sys.argv[1]))) if len(sys.argv)>1 else []
     subprocess.run([str(exe),*paths],check=True)

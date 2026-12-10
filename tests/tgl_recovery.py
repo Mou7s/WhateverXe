@@ -13,20 +13,24 @@ while depth:
     end += 1
 entry = source[start:end]
 header = (root / 'WhateverXe/kern_tgl_recovery.hpp').read_text()
-select = 'result.resetOK && result.engine==2 && affected'
+select = 'result.resetOK && (result.engine==0 || result.engine==2) && affected'
 submit = 'stamp.submit(affected);'
 wait = 'stamp.wait(ring,&result.observedStamp,result.targetStamp,1000000)'
 account = 'if (timedOut) ++field<uint32_t>(affected,0x17C);'
+clear_rcs = 'if (!timedOut && result.engine==0) field<uint32_t>(affected,0x17C)=0;'
 owner = 'owner=field<void *>(channel,0x18);\n\t\tvoid *events'
 mutations = {
-    'equivalent': (select, 'affected && 2==result.engine && result.resetOK'),
-    'wrong_engine': (select, select.replace('==2', '==0')),
-    'stamp_after_failed_reset': (select, 'result.engine==2 && affected'),
+    'equivalent': (select, 'affected && (2==result.engine || 0==result.engine) && result.resetOK'),
+    'drop_rcs_stamp': (select, 'result.resetOK && result.engine==2 && affected'),
+    'drop_bcs_stamp': (select, 'result.resetOK && result.engine==0 && affected'),
+    'wrong_engine': (select, 'result.resetOK && (result.engine==1 || result.engine==2) && affected'),
+    'stamp_after_failed_reset': (select, '(result.engine==0 || result.engine==2) && affected'),
     'omit_submit': (submit, ''),
     'duplicate_submit': (submit, submit+'\n'+submit),
     'wrong_timeout': (wait, wait.replace('1000000', '100000')),
     'reverse_result': (wait, '!'+wait),
     'omit_timeout_account': (account, ''),
+    'omit_rcs_clear': (clear_rcs, ''),
     'stale_event_owner': (owner, 'void *events'),
 }
 with tempfile.TemporaryDirectory(prefix='xe-tgl-recovery-') as directory:

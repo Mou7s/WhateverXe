@@ -116,5 +116,41 @@ int main(int argc,char **argv) {
  {Fixture f;f.root();f.put(LRC+0x1024,uint32_t(0));auto c=f.run();assert(c->q[29]==5 && !c->graph.q[2]);}
  {Fixture f;f.root();f.mutateCache=true;auto c=f.run();assert(c->q[1]==8 && c->q[29]==4);}
  {Fixture f;f.root();f.partial=true;auto c=f.run();assert(c->graph.q[5]&TGLHangGraph::ReadHole);assert(!c->graph.q[2]);}
+ // Non-POSH MI_BATCH_BUFFER_START (0x18800101) emitted when POCS/POSH is disabled (ADL-P/RPL-P/ADL-N).
+ {Fixture f;f.put(RingStorage,uint32_t(0x18800101));auto c=f.run();
+  assert(c->q[1]==0 && c->candidates[0][4]==12 && c->candidates[0][7]==0 && c->graph.q[2]==1);
+ }
+ // Signature 803/813 layout: 0x18800101 before head, stamp PIPE_CONTROL at/after head and before tail.
+ {Fixture f;f.root();
+  uint32_t head=36,tail=64;memcpy(f.regs,&head,4);memcpy(f.regs+4,&tail,4);
+  f.put(RingStorage,uint32_t(0x18800101));
+  f.put(RingStorage+12,uint32_t(0x7a000204));f.put(RingStorage+16,uint32_t(0x40107021));
+  f.put(RingStorage+20,uint32_t(0x40000000));f.put(RingStorage+24,uint32_t(0));
+  f.put(RingStorage+28,uint32_t(0));f.put(RingStorage+32,uint32_t(0));
+  f.put(RingStorage+36,uint32_t(0x7a000004));f.put(RingStorage+40,uint32_t(0x00104498));
+  f.put(RingStorage+44,Main+0x50000+64);f.put(RingStorage+52,uint32_t(11));
+  auto c=f.run();assert(!c->q[1] && !c->q[29] && c->q[25]==Main && c->q[26]==0 && c->q[28]==11 && c->graph.q[2]==1);
+ }
+ // Next-BBS barrier: do not associate a later submission's stamp with an earlier BBS.
+ {Fixture f;f.root();
+  uint32_t head=36,tail=88;memcpy(f.regs,&head,4);memcpy(f.regs+4,&tail,4);
+  f.put(RingStorage,uint32_t(0x18800101));
+  f.put(RingStorage+12,uint32_t(0));f.put(RingStorage+16,uint32_t(0));
+  f.put(RingStorage+20,uint64_t(0));f.put(RingStorage+28,uint32_t(0));
+  f.put(RingStorage+40,uint32_t(0x18800101));f.put(RingStorage+44,Main+0x1000);
+  f.put(RingStorage+52,uint32_t(0x7a000004));f.put(RingStorage+56,uint32_t(1<<14));
+  f.put(RingStorage+60,Main+0x50000+64);f.put(RingStorage+68,uint32_t(11));
+  auto c=f.run();assert(c->q[29]==2 && !c->graph.q[2]);
+ }
+ // Wraparound: BBS near end of ring, head at 4092, stamp PIPE_CONTROL wraps across ring boundary before tail.
+ {Fixture f;f.root();
+  f.put(RingStorage,uint32_t(0));f.put(RingStorage+12,uint32_t(0));f.put(RingStorage+16,uint32_t(0));
+  f.put(RingStorage+20,uint64_t(0));f.put(RingStorage+28,uint32_t(0));
+  uint32_t head=4092,tail=40;memcpy(f.regs,&head,4);memcpy(f.regs+4,&tail,4);
+  f.put(RingStorage+4064,uint32_t(0x18800101));f.put(RingStorage+4068,Main);
+  f.put(RingStorage+4092,uint32_t(0x7a000004));f.put(RingStorage+0,uint32_t(0x00104498));
+  f.put(RingStorage+4,Main+0x50000+64);f.put(RingStorage+12,uint32_t(11));
+  auto c=f.run();assert(!c->q[1] && !c->q[29] && c->q[25]==Main && c->q[26]==4064 && c->q[28]==11 && c->graph.q[2]==1);
+ }
  printf("detail bytes=%zu graph offset=%zu pending offset=%zu tests passed\n",sizeof(Capture),offsetof(Capture,graph),offsetof(Capture,pending));
 }

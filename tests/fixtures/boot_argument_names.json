@@ -151,5 +151,6 @@
   "-wex-dsi-hdmi-test": [],
   "-wex-dsi-power-test": [],
   "-wex-no-edp": [],
-  "-wex-noccs": []
+  "-wex-noccs": [],
+  "-wex-rcs-wa": []
 }

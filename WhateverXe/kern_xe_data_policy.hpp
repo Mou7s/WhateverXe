@@ -46,8 +46,9 @@ inline Client clientForFile(const char *path, bool executable) {
     constexpr const char metal[] = "/Library/GPUBundles/AppleIntelTGLGraphicsMTLDriver.bundle/Contents/MacOS/";
     if (strncmp(path, metal, sizeof(metal)-1)) return Client::None;
     path += sizeof(metal)-1;
-    return !strcmp(path, "AppleIntelTGLGraphicsMTLDriver") || !strcmp(path, "descriptor.dylib") ||
-        !strcmp(path, "impostor.dylib") || !strcmp(path, "libigdmd.dylib") ? Client::WebKitGPU : Client::None;
+    return !strcmp(path, "AppleIntelTGLGraphicsMTLDriver") || !strcmp(path, "CS") ||
+        !strcmp(path, "descriptor.dylib") || !strcmp(path, "impostor.dylib") ||
+        !strcmp(path, "libigdmd.dylib") ? Client::WebKitGPU : Client::None;
 }
 inline bool readOnly(int mode) { return mode == 1; } // FREAD, no create/truncate/write flags.
 inline bool executeOnly(int prot, int flags) {

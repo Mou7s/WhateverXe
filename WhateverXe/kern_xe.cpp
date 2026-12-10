@@ -155,6 +155,7 @@ static bool tglHangPreStopReady=false;
 static uint32_t tglHangPreStopState;
 static TGLHangPreStop::Capture tglHangPreStopCapture{};
 static bool tglSameTailEnabled;
+static bool tglSubmitHistoryEnabled;
 static TGLSameTail::State tglSameTailState{},tglSameTailFailure{};
 static TGLSubmitHistory::History<> tglSubmitHistory;
 static bool tglSameTailSerialize(void *,void *,OSSerialize *);
@@ -368,6 +369,7 @@ static bool tglBlitDeferredSerialize(void *,void *,OSSerialize *serializer) {
  const bool ok=data->serialize(serializer);data->release();return ok;
 }
 
+static bool tglFFModeReady {};
 namespace {
 uint32_t tglRecoveryCalls {}, tglRecoveryReturns {};
 uint64_t tglRecoveryRecords[16][16] {};
@@ -12598,7 +12600,24 @@ bool XE::processTGLAccelerator(KernelPatcher &patcher, size_t index, mach_vm_add
 				patcher.applyLookupPatch(&patch,ffModeSite,sizeof(ffModeFind)+1);
 				ffModeOK=patcher.getError()==KernelPatcher::Error::NoError && !memcmp(ffModeSite,ffModeReplace,sizeof(ffModeReplace));
 			}
+			tglFFModeReady=ffModeOK;
 			IORegistryEntry::getRegistryRoot()->setProperty("TGLFFModeTimerReady",ffModeOK);
+			// Wa_14010919138 / Wa_18011464164: GEN7_FF_THREAD_MODE (0x20A0) bit 19
+			// (GEN12_FF_TESSELATION_DOP_GATE_DISABLE). Native startGraphicsEngine
+			// already performs `orl $0x80000, 0x20a0(%rax)` under render forcewake
+			// before populateResetRegisterList (which saves 0x20A0 in rcsRegisters[10]),
+			// but gates it behind an obsolete WA-table bit. Remove only that jump.
+			const uint8_t ffThreadModeFind[] {0x0F,0xBA,0xE1,0x17,0x73,0x21,0x81,0x88,0xA0,0x20,0,0,0,0,0x08,0};
+			const uint8_t ffThreadModeReplace[] {0x0F,0xBA,0xE1,0x17,0x90,0x90,0x81,0x88,0xA0,0x20,0,0,0,0,0x08,0};
+			auto ffThreadModeSite=reinterpret_cast<uint8_t *>(address+0x257B2);
+			bool ffThreadModeOK=ffModeOK && size>0x257C2 && !memcmp(ffThreadModeSite,ffThreadModeFind,sizeof(ffThreadModeFind));
+			patcher.clearError();
+			if(ffThreadModeOK) {
+				KernelPatcher::LookupPatch patch {currentGraphics,ffThreadModeFind,ffThreadModeReplace,sizeof(ffThreadModeFind),1};
+				patcher.applyLookupPatch(&patch,ffThreadModeSite,sizeof(ffThreadModeFind)+1);
+				ffThreadModeOK=patcher.getError()==KernelPatcher::Error::NoError && !memcmp(ffThreadModeSite,ffThreadModeReplace,sizeof(ffThreadModeReplace));
+			}
+			IORegistryEntry::getRegistryRoot()->setProperty("TGLFFThreadModeReady",ffThreadModeOK);
 			IORegistryEntry::getRegistryRoot()->setProperty("TGLFFDOPClockDisableReady",ffDopOK);
 			IORegistryEntry::getRegistryRoot()->setProperty("TGLObjectPreemptionGlobalReady",selectorOK);
 			IORegistryEntry::getRegistryRoot()->setProperty("TGLObjectPreemptionDisabledReady",objectPreemptOK);
@@ -13180,6 +13199,37 @@ bool XE::processTGLAccelerator(KernelPatcher &patcher, size_t index, mach_vm_add
 			IORegistryEntry::getRegistryRoot()->setProperty("TGLRenderPassFlushReady",flushOK);
 			IORegistryEntry::getRegistryRoot()->setProperty("TGLRenderPassTileFlushReady",flushOK);
 			IORegistryEntry::getRegistryRoot()->setProperty("TGLRenderPassConstAlternativeReady",flushOK);
+			// Opt-in A/B workaround mask (off by default):
+			// bit 0 (1): outer RCS completion ConstCacheInv alternative (0x84EA4/0x84F95)
+			// bit 1 (2): Wa_18022495364 INDIRECT_CTX cache invalidation (0x20D8=0x00400040)
+			// bit 2 (4): outer RCS flush TILE_CACHE_FLUSH (bit 28) at 0x84E5D/0x85406
+			uint32_t rcsWaMask=0;
+			PE_parse_boot_argn("-wex-rcs-wa",&rcsWaMask,sizeof(rcsWaMask));
+			IORegistryEntry::getRegistryRoot()->setProperty("TGLRCSWAMask",rcsWaMask,32);
+			const bool rcsWaScope=checkKernelArgument("-disablegfxfirmware") && (XELP::kernelOS(version)==XELP::OS::Tahoe);
+			const bool outerTileRequested=rcsWaScope && (rcsWaMask&4);
+			bool outerTileOK=!outerTileRequested;
+			if(outerTileRequested) {
+				const uint32_t outerTileSites[] {0x84E5D,0x85406};
+				const uint8_t outerTileFind[][10] {
+					{0x48,0xB8,0x04,0x02,0x00,0x7A,0x21,0x70,0x10,0x40},
+					{0x48,0xB9,0x04,0x02,0x00,0x7A,0x21,0x70,0x10,0x40}};
+				const uint8_t outerTileReplace[][10] {
+					{0x48,0xB8,0x04,0x02,0x00,0x7A,0x21,0x70,0x10,0x50},
+					{0x48,0xB9,0x04,0x02,0x00,0x7A,0x21,0x70,0x10,0x50}};
+				outerTileOK=flushOK;
+				for(size_t n=0;outerTileOK && n<arrsize(outerTileSites);++n)
+					outerTileOK=!memcmp(reinterpret_cast<void *>(address+outerTileSites[n]),outerTileFind[n],sizeof(outerTileFind[n]));
+				patcher.clearError();
+				for(size_t n=0;outerTileOK && n<arrsize(outerTileSites);++n) {
+					auto site=reinterpret_cast<uint8_t *>(address+outerTileSites[n]);
+					KernelPatcher::LookupPatch patch {currentGraphics,outerTileFind[n],outerTileReplace[n],sizeof(outerTileFind[n]),1};
+					patcher.applyLookupPatch(&patch,site,sizeof(outerTileFind[n])+1);
+					outerTileOK=patcher.getError()==KernelPatcher::Error::NoError && !memcmp(site,outerTileReplace[n],sizeof(outerTileReplace[n]));
+				}
+				patcher.clearError();
+			}
+			IORegistryEntry::getRegistryRoot()->setProperty("TGLOuterTileFlushReady",outerTileRequested && outerTileOK);
 			// The outer RCS completion emitter is separate from the render-pass
 			// emitter above. Apply the same Vol14 constant-cache alternative to
 			// its stamp and optional notification packets on the qualified Tahoe
@@ -13188,7 +13238,9 @@ bool XE::processTGLAccelerator(KernelPatcher &patcher, size_t index, mach_vm_add
 			const bool tahoeTrialScope=!adlnDetected && checkKernelArgument("-disablegfxfirmware") &&
 				(XELP::kernelOS(version)==XELP::OS::Tahoe);
 			const bool completionCacheRequested=tahoeTrialScope && !(tglTahoeDisabledTrials&1);
+			const bool completionCacheActive=completionCacheRequested || (rcsWaScope && (rcsWaMask&1));
 			const bool contextCacheRequested=tahoeTrialScope && !(tglTahoeDisabledTrials&2);
+			const bool contextCacheActive=contextCacheRequested || (rcsWaScope && (rcsWaMask&2));
 			IORegistryEntry::getRegistryRoot()->setProperty("TGLTahoeDisabledTrials",tglTahoeDisabledTrials,32);
 			// Preserve native submission; use its one-shot force-restore flag only
 			// for a witnessed equal-tail resubmission of the active first item.
@@ -13213,8 +13265,8 @@ bool XE::processTGLAccelerator(KernelPatcher &patcher, size_t index, mach_vm_add
 			if(tglSameTailEnabled)if(auto live=OSSerializer::forTarget(nullptr,tglSameTailSerialize)) {
 				IORegistryEntry::getRegistryRoot()->setProperty("TGLSameTailLive",live);live->release();
 			}
-			bool completionCacheOK=!completionCacheRequested;
-			if(completionCacheRequested) {
+			bool completionCacheOK=!completionCacheActive;
+			if(completionCacheActive) {
 				const uint32_t completionCacheSites[] {0x84EA4,0x84F95};
 				const uint8_t completionCacheFind[][10] {
 					{0x48,0xB8,0x04,0x00,0x00,0x7A,0x98,0x44,0x10,0x01},
@@ -13235,8 +13287,8 @@ bool XE::processTGLAccelerator(KernelPatcher &patcher, size_t index, mach_vm_add
 				}
 				patcher.clearError();
 			}
-			IORegistryEntry::getRegistryRoot()->setProperty("TGLCompletionConstAlternativeRequested",completionCacheRequested);
-			IORegistryEntry::getRegistryRoot()->setProperty("TGLCompletionConstAlternativeReady",completionCacheRequested && completionCacheOK);
+			IORegistryEntry::getRegistryRoot()->setProperty("TGLCompletionConstAlternativeRequested",completionCacheActive);
+			IORegistryEntry::getRegistryRoot()->setProperty("TGLCompletionConstAlternativeReady",completionCacheActive && completionCacheOK);
 			const char *cpsRestore="__ZN17IGHardwareContext20restoreFromSafeImageEv";
 			const uint8_t cpsRestoreHead[] {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x53,0x50};
 			const uint8_t cpsRestoreCall[] {0x4c,0x89,0xef,0xe8,0x61,0x2,0x0,0x0};
@@ -13263,8 +13315,8 @@ bool XE::processTGLAccelerator(KernelPatcher &patcher, size_t index, mach_vm_add
 			IORegistryEntry::getRegistryRoot()->setProperty("TGLCPSColorPipeReady",cpsOK);
 			// Linux Gen12 Wa_18022495364: an INDIRECT_CTX cache invalidation,
 			// distinct from ring PIPE_CONTROL. Keep the per-context batch intact.
-			bool contextCacheOK=!contextCacheRequested;
-			if(contextCacheRequested) {
+			bool contextCacheOK=!contextCacheActive;
+			if(contextCacheActive) {
 				const char *init="__ZN17IGHardwareContext15initWithOptionsEP11IGAccelTaskRK23IGHardwareContextParamsh";
 				const uint8_t contextCacheHead[] {0x55,0x48,0x89,0xE5,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x53,0x48,0x83,0xEC,0x28};
 				contextCacheOK=cpsOK && hostOK && size>0x7C350 &&
@@ -13277,7 +13329,7 @@ bool XE::processTGLAccelerator(KernelPatcher &patcher, size_t index, mach_vm_add
 				}
 				patcher.clearError();
 			}
-			tglContextCacheEnabled=contextCacheRequested && contextCacheOK;
+			tglContextCacheEnabled=contextCacheActive && contextCacheOK;
 			IORegistryEntry::getRegistryRoot()->setProperty("TGLContextCacheIndirectReady",tglContextCacheEnabled);
 			// The native RCS constructor initializes RPCS with ENABLE alone.
 			// Request the one TGL slice explicitly, as intel_sseu_make_rpcs does.
@@ -13429,8 +13481,9 @@ bool XE::processTGLAccelerator(KernelPatcher &patcher, size_t index, mach_vm_add
               ok=patcher.getError()==KernelPatcher::Error::NoError && !memcmp(reinterpret_cast<void *>(address+0x56997),call,sizeof(call));
              }
              patcher.clearError();tglHangPreStopReady=ok;
+             tglSubmitHistoryEnabled=ok && hostOK && checkKernelArgument("-disablegfxfirmware");
              IORegistryEntry::getRegistryRoot()->setProperty("TGLHangPreStopReady",ok);
-             IORegistryEntry::getRegistryRoot()->setProperty("TGLSubmitHistoryReady",ok && tglSameTailEnabled);
+             IORegistryEntry::getRegistryRoot()->setProperty("TGLSubmitHistoryReady",tglSubmitHistoryEnabled);
             }
 
 			// r123: the TGL caller loops reset -> extra stamp -> one-second wait
@@ -13508,7 +13561,7 @@ bool XE::processTGLAccelerator(KernelPatcher &patcher, size_t index, mach_vm_add
 			// accelerator rejected before either native lifecycle callback.
 			const bool resourcesReady=(!tglGT2Detected || tglGT2Ready) &&
 				(!display12SmallGTDetected || display12SmallGTReady);
-			tglAcceleratorReady = resourcesReady && surfaceABIReady && adlnObserved && skuReady && urbReady && videoRoutingReady && ccsReady && hizReady && heapDepthReady && noCCSReady && blitCopyReady && pushWaitReady && ccsPSReady && ggttOK && observed && ok && gucOK && dmaWriteOK && hostOK && scratchOK && blitInitOK && tglMMIOUCReady && copyOK && auxAlignOK && iosCCSOK && ffModeOK && cpsOK && flushOK && tlbPreparserOK && semaphoreTLBOK && hangOK && recoveryOK && completionCacheOK && contextCacheOK;
+			tglAcceleratorReady = resourcesReady && surfaceABIReady && adlnObserved && skuReady && urbReady && videoRoutingReady && ccsReady && hizReady && heapDepthReady && noCCSReady && blitCopyReady && pushWaitReady && ccsPSReady && ggttOK && observed && ok && gucOK && dmaWriteOK && hostOK && scratchOK && blitInitOK && tglMMIOUCReady && copyOK && auxAlignOK && iosCCSOK && ffModeOK && ffThreadModeOK && cpsOK && flushOK && outerTileOK && tlbPreparserOK && semaphoreTLBOK && hangOK && recoveryOK && completionCacheOK && contextCacheOK;
 			// r201: resource/copy diagnostics are absent, not admission requirements.
 			IORegistryEntry::getRegistryRoot()->setProperty("TGLResourceDiagnosticsRemoved",true);
 			IORegistryEntry::getRegistryRoot()->setProperty("TGLAcceleratorAdmissionReady", tglAcceleratorReady);
@@ -16553,6 +16606,7 @@ bool xelpForceWakeIRQSerialize(void *,void *,OSSerialize *serializer) {
  const bool ok=data->serialize(serializer);data->release();return ok;
 }
 bool tglCSB12Enabled {false};
+static uint64_t tglCSBSameCtx[4] {};
 struct TGLCSBEngine {
  void *streamer {};
  TGLCSB::State state;
@@ -16640,6 +16694,12 @@ bool tglCSBSerialize(void *,void *,OSSerialize *serializer) {
  auto data=OSData::withBytes(values,sizeof(values));if (!data) return false;
  const bool ok=data->serialize(serializer);data->release();return ok;
 }
+bool tglCSBSameCtxSerialize(void *,void *,OSSerialize *serializer) {
+ uint64_t q[5] {1};
+ for (unsigned i=0;i<4;++i) q[i+1]=__atomic_load_n(tglCSBSameCtx+i,__ATOMIC_RELAXED);
+ auto data=OSData::withBytes(q,sizeof(q));if (!data) return false;
+ const bool ok=data->serialize(serializer);data->release();return ok;
+}
 }
 
 bool XE::installTGLCSB12(KernelPatcher &patcher,size_t index,mach_vm_address_t address,size_t size) {
@@ -16722,6 +16782,8 @@ bool XE::installTGLCSB12(KernelPatcher &patcher,size_t index,mach_vm_address_t a
   if (data) {root->setProperty("TGLCSB12Live",data);data->release();}
   auto modes=OSSerializer::forTarget(nullptr,tglCSBModeSerialize);
   if (modes) {root->setProperty("TGLCSBModeAtInit",modes);modes->release();}
+  auto sameCtx=OSSerializer::forTarget(nullptr,tglCSBSameCtxSerialize);
+  if (sameCtx) {root->setProperty("TGLCSB12SameCtxLive",sameCtx);sameCtx->release();}
  }
  tglCSB12Enabled=ok;patcher.clearError();return ok;
 }
@@ -16744,6 +16806,22 @@ bool XE::wrapTGLCSBInit(void *streamer,void *owner,void *loop,void *scheduler,un
 void XE::wrapTGLCSBWake(void *streamer) { tglCSBInitialize(streamer); }
 void XE::wrapTGLCSBReset(void *streamer) {
  tglCSBInitialize(streamer);
+ auto s=static_cast<uint8_t *>(streamer);
+ auto desc=s ? *reinterpret_cast<uint8_t **>(s+0x28) : nullptr;
+ if (desc && desc[0]==0) {
+  // GDRST(0x2) wipes RCS0 FF_MODE2 (0x6604), which is absent from _rcsResetRegisters.
+  // Re-apply r146's non-RMW value while resetGraphicsEngine holds forcewake.
+  if (tglFFModeReady) {
+   auto owner=*reinterpret_cast<uint8_t **>(s+0x10);
+   auto bar=owner ? *reinterpret_cast<volatile uint8_t **>(owner+0x1240) : nullptr;
+   if (bar && tglHost.barSize>=0x6608)
+    *reinterpret_cast<volatile uint32_t *>(bar+0x6604)=0xE0040000U;
+  }
+  // Clear IGHwCsStatsTracker::LastContextRunTimeNS[0..3] so a multi-second hang
+  // cannot trigger post-reset throttling in IGScheduler5::verifyThrottling.
+  if (auto stats=*reinterpret_cast<uint8_t **>(s+0x70))
+   memset(stats+0x658,0,4*sizeof(uint64_t));
+ }
  FunctionCast(wrapTGLCSBReset,callbackXE->orgTGLCSBReset)(streamer);
 }
 void XE::wrapTGLCSBProcess(void *streamer,uint32_t flags) {
@@ -16752,7 +16830,7 @@ void XE::wrapTGLCSBProcess(void *streamer,uint32_t flags) {
   *reinterpret_cast<uint32_t *>(io.streamer+0x1C04)!=engine.state.head)
   PANIC("igfx","CSB12 native/software head mismatch e=%u",io.engine);
  auto consume=[&](const TGLCSB::Sample &sample) {
-  const auto event=TGLCSB::classify(sample.raw);const auto entry=TGLCSB::legacyEntry(event);
+  const auto event=TGLCSB::classify(sample.raw);auto entry=TGLCSB::legacyEntry(event);
   engine.lastRaw=sample.raw;engine.retries+=sample.retries;
   engine.fallback+=sample.source==TGLCSB::Source::MMIO;
   *reinterpret_cast<uint32_t *>(io.streamer+0x1C04)=engine.state.head;
@@ -16780,6 +16858,35 @@ void XE::wrapTGLCSBProcess(void *streamer,uint32_t flags) {
    case TGLCSB::Handler::NewQueue: handler=1;break;
    case TGLCSB::Handler::ElementSwitch: handler=2;break;
    case TGLCSB::Handler::ActiveToIdle: handler=3;break;
+   case TGLCSB::Handler::Invalid:
+    if (!event.newQueue && !event.away.idle() && event.away==event.to && !event.detail) {
+     const auto active=*reinterpret_cast<uint32_t *>(io.streamer+0x50);
+     if (active<=1) {
+      uint64_t live[12];tglHostBanks(io.streamer,live);
+      const auto a0=live[4+active*2],a1=live[4+active*2+1],p0=live[4+(1-active)*2];
+      if (a0==event.away.id) {
+       __atomic_store_n(&tglCSBSameCtx[3],sample.raw,__ATOMIC_RELAXED);
+       if (a1==UINT64_MAX && p0==UINT64_MAX) {
+        __atomic_fetch_add(&tglCSBSameCtx[0],1ULL,__ATOMIC_RELAXED);
+        if (record) {
+         record->q[45]=5;record->q[46]=active;
+         memcpy(record->q+47,live+4,32);
+         __atomic_store_n(&record->q[51],1,__ATOMIC_RELEASE);
+        }
+        ++engine.consumed;return true;
+       }
+       if (p0==event.to.id) {
+        __atomic_fetch_add(&tglCSBSameCtx[1],1ULL,__ATOMIC_RELAXED);
+        entry.flags|=2U;handler=1;break;
+       }
+       if (a1==event.to.id) {
+        __atomic_fetch_add(&tglCSBSameCtx[2],1ULL,__ATOMIC_RELAXED);
+        handler=2;break;
+       }
+      }
+     }
+    }
+    return false;
    default: return false;
   }
   // Original validators still run inside handlers. No manufactured legacy
@@ -16836,9 +16943,13 @@ void XE::wrapTGLCSBProcess(void *streamer,uint32_t flags) {
    if (n<0 || static_cast<size_t>(n)>=sizeof(reason)-used) break;
    used+=n;
   }
-  if (used<sizeof(reason)) snprintf(reason+used,sizeof(reason)-used," afterPtr=%x afterTail=%x",
-   *reinterpret_cast<volatile uint32_t *>(io.bar+io.pointerReg),
-   *reinterpret_cast<volatile uint32_t *>(io.hwsp+0xBC));
+  if (used<sizeof(reason)) {
+   uint64_t live[12];tglHostBanks(io.streamer,live);
+   snprintf(reason+used,sizeof(reason)-used," afterPtr=%x afterTail=%x a=%u banks=%llx,%llx,%llx,%llx",
+    *reinterpret_cast<volatile uint32_t *>(io.bar+io.pointerReg),
+    *reinterpret_cast<volatile uint32_t *>(io.hwsp+0xBC),
+    *reinterpret_cast<uint32_t *>(io.streamer+0x50),live[4],live[5],live[6],live[7]);
+  }
   const uint32_t words[] {static_cast<uint32_t>(engine.lastRaw),static_cast<uint32_t>(engine.lastRaw>>32)};
   tglHostCSBFatal(reason,words,streamer);
  }
@@ -17060,7 +17171,7 @@ void tglCaptureHangDetail(const TGLHangPending::Capture &pending,const uint8_t *
 }
 
 static void tglSubmitHistoryRecord(void *owner,void *streamer,uint32_t ordinal,unsigned phase) {
- if(!tglSameTailEnabled || !tglHangPreStopReady || tglSubmitHistory.stopped() ||
+ if(!tglSubmitHistoryEnabled || !tglHangPreStopReady || tglSubmitHistory.stopped() ||
     !tglVM.nofault || owner!=tglHost.owner || streamer!=tglCSBEngines[0].streamer)return;
  auto base=tglHostBase();if(!base)return;
  TGLSubmitHistory::Record r{};r.q[0]=1;tglHostClock(r.q+1);
