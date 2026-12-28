@@ -244,7 +244,7 @@ struct Snapshot {
     uint64_t pipePixelHz {};
     unsigned pipeIndex {}; // Display pipe, not physical HDMI DDI or framebuffer index.
     Display13Transcoder::Bindings transcoders;
-    uint64_t basePipePixelHz {}; // Optional unscaled transcoder dotclock for WM_LINETIME (0 -> pipePixelHz).
+    uint64_t basePipePixelHz {}; // Optional unscaled transcoder dotclock for WM_LINETIME and latch timeout (0 -> pipePixelHz).
 };
 // FlushTriggerPackets writes these native packets in append order. A flip
 // queued after WM enable may supersede the surface sampled at enable time.
@@ -344,7 +344,8 @@ template<class IO> Latch latch(IO &io,const Snapshot &s) {
     const auto ht=io.read(timing),vt=io.read(timing+0xC);
     const auto htotal=((ht>>16)&0x3FFF)+1,vtotal=((vt>>16)&0x3FFF)+1;
     if(ht==UINT32_MAX || vt==UINT32_MAX || htotal!=s.primary->htotal || !s.primary->height || s.primary->height>8192 || !vtotal || !s.primary->pixelHz) {r.status=Status::Input;return r;}
-    const auto period=ceilDiv(uint64_t(htotal)*vtotal*1000000,s.pipePixelHz);
+    // Pipe-scaler downscaling raises pipePixelHz, not the refresh rate.
+    const auto period=ceilDiv(uint64_t(htotal)*vtotal*1000000,s.basePipePixelHz ? s.basePipePixelHz : s.pipePixelHz);
     if(period<1000 || period>100000) {r.status=Status::Input;return r;}
     r.budgetUs=static_cast<uint32_t>(3*period+1000);
     r.frameBefore=io.read(0x70040+bank);
