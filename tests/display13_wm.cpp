@@ -36,7 +36,7 @@ struct DisplayIO {
     void write(uint32_t reg,uint32_t value) {assert(regs.count(reg));writes.push_back(reg);if(reg!=drop)regs[reg]=value;}
 };
 struct LatchIO : DisplayIO {
-    uint64_t elapsed {},clock {614400000};
+    uint64_t elapsed {},clock {614400000},vblankUs {2000};
     bool frozen {},losePower {},oldSurface {},changeClock {},resetFrame {},advanceForeign {};
     uint32_t frameAdvance {1},surface {0x100000},cursorSurface {0x200000};
     unsigned pipeIndex {};
@@ -76,7 +76,7 @@ struct LatchIO : DisplayIO {
     void delayUs(unsigned us) {
         const auto before=elapsed;elapsed+=us;
         if(advanceForeign && pipeIndex)++regs[0x70040];
-        if(before<2000 && elapsed>=2000) {
+        if(before<vblankUs && elapsed>=vblankUs) {
             const auto bank=pipeIndex*0x1000;
             if(!frozen)regs[0x70040+bank]=resetFrame ? 0 : regs[0x70040+bank]+frameAdvance;
             if(!oldSurface)regs[0x701AC+bank]=surface;
@@ -361,6 +361,38 @@ int main() {
     assert(latch(edpIO,edpSnap).status==Status::Complete);
     edpIO.regs[0x45270]=pipeLineTime(2720,349907343ULL); // 0x3f must be rejected
     assert(latch(edpIO,edpSnap).status==Status::Readback);
+    // 4x pipe-scaler downscale (e.g. 1920x1200@60 eDP mirroring 4K): latch timeout must
+    // follow the unscaled dotclock (158.5 MHz -> 16.67 ms/frame, 51 ms budget), not the
+    // 4x scaled pipePixelHz (634 MHz -> 13.5 ms budget, shorter than one real frame).
+    const auto mirrorScaled=plan(3840,2080,634000000ULL,984,scaledLat,true,true,2160);
+    assert(mirrorScaled.status==Status::Complete);
+    LatchIO mirrorIO(mirrorScaled);
+    mirrorIO.clock=1305600000ULL;
+    mirrorIO.vblankUs=16000;
+    mirrorIO.regs[0x60000]=((2080U-1)<<16)|(1920U-1);
+    mirrorIO.regs[0x6000C]=((1270U-1)<<16)|(1200U-1);
+    mirrorIO.regs[0x70180]=0x82001000U;
+    mirrorIO.regs[0x70190]=((2160U-1)<<16)|(3840U-1);
+    mirrorIO.regs[0x7027C]=0x03FF0028U;
+    mirrorIO.regs[0x45270]=pipeLineTime(2080,158500000ULL);
+    auto mirrorSnap=mirrorIO.snapshot(mirrorScaled);
+    mirrorSnap.pipePixelHz=634000000ULL;
+    mirrorSnap.basePipePixelHz=158500000ULL;
+    mirrorSnap.pipeLineTime=mirrorIO.regs[0x45270];
+    assert(clockFits(mirrorSnap,1305600000ULL) && !clockFits(mirrorSnap,633999999ULL));
+    const auto mirrorProof=latch(mirrorIO,mirrorSnap);
+    assert(mirrorProof.status==Status::Complete && mirrorProof.budgetUs==51001 && mirrorProof.waitUs==16000);
+    LatchIO mirrorFrozen(mirrorScaled);
+    mirrorFrozen.clock=1305600000ULL;
+    mirrorFrozen.frozen=true;
+    mirrorFrozen.regs[0x60000]=mirrorIO.regs[0x60000];
+    mirrorFrozen.regs[0x6000C]=mirrorIO.regs[0x6000C];
+    mirrorFrozen.regs[0x70180]=mirrorIO.regs[0x70180];
+    mirrorFrozen.regs[0x70190]=mirrorIO.regs[0x70190];
+    mirrorFrozen.regs[0x7027C]=mirrorIO.regs[0x7027C];
+    mirrorFrozen.regs[0x45270]=mirrorIO.regs[0x45270];
+    const auto mirrorTimeout=latch(mirrorFrozen,mirrorSnap);
+    assert(mirrorTimeout.status==Status::CommitTimeout && mirrorTimeout.budgetUs==51001 && mirrorTimeout.waitUs==52000);
     LatchIO afterCrawl(p);afterCrawl.clock=1305600000;
     assert(latch(afterCrawl,afterCrawl.snapshot(p)).status==Status::Complete && afterCrawl.writes.empty());
     LatchIO sameFrame(p);sameFrame.frozen=true;
